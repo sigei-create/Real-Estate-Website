@@ -3,22 +3,40 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { User } from "../models/user.model.js";
 
+// Create JWT token
+const createToken = (userId) => {
+    if (!process.env.JWT_SECRET) {
+        throw new Error("JWT_SECRET is not configured.");
+    }
+
+    return jwt.sign(
+        { id: userId },
+        process.env.JWT_SECRET,
+        { expiresIn: "1d" }
+    );
+};
+
+// Cookie settings
+const cookieOptions = {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    maxAge: 24 * 60 * 60 * 1000
+};
+
 // ===============================
 // SIGN UP
 // ===============================
-
 export const signup = async (req, res) => {
     try {
         const { name, email, password } = req.body;
 
-        // Validate input
         if (!name || !email || !password) {
             return res.status(400).json({
                 message: "Please provide name, email and password."
             });
         }
 
-        // Check if user already exists
         const existingUser = await User.findOne({ email });
 
         if (existingUser) {
@@ -27,17 +45,14 @@ export const signup = async (req, res) => {
             });
         }
 
-        // Hash password
         const hashedPassword = await bcrypt.hash(password, 10);
 
-        // Create new user
         const newUser = await User.create({
             name,
             email,
             password: hashedPassword
         });
 
-        // Remove password from response
         const { password: removedPassword, ...userDetails } =
             newUser.toObject();
 
@@ -49,29 +64,31 @@ export const signup = async (req, res) => {
     } catch (error) {
         console.error("Signup error:", error);
 
+        if (error.code === 11000) {
+            return res.status(409).json({
+                message: "Email already registered."
+            });
+        }
+
         return res.status(500).json({
             message: "Something went wrong during registration."
         });
     }
 };
 
-
 // ===============================
 // SIGN IN
 // ===============================
-
 export const signin = async (req, res) => {
     try {
         const { email, password } = req.body;
 
-        // Validate input
         if (!email || !password) {
             return res.status(400).json({
                 message: "Please provide email and password."
             });
         }
 
-        // Find user by email
         const validUser = await User.findOne({ email });
 
         if (!validUser) {
@@ -80,11 +97,12 @@ export const signin = async (req, res) => {
             });
         }
 
-        // Compare passwords
         const validPassword = await bcrypt.compare(
             password,
             validUser.password
         );
+        console.log("Password comparison result:", validPassword);
+console.log("Stored password hash exists:", !!validUser.password);
 
         if (!validPassword) {
             return res.status(401).json({
@@ -92,30 +110,13 @@ export const signin = async (req, res) => {
             });
         }
 
-        // Check JWT secret
-        if (!process.env.JWT_SECRET) {
-            throw new Error("JWT_SECRET is not configured.");
-        }
+        const token = createToken(validUser._id);
 
-        // Generate JWT token
-        const token = jwt.sign(
-            { id: validUser._id },
-            process.env.JWT_SECRET,
-            { expiresIn: "1d" }
-        );
-
-        // Remove password from returned user data
         const { password: removedPassword, ...userDetails } =
             validUser.toObject();
 
-        // Send token in an HTTP-only cookie
         return res
-            .cookie("access_token", token, {
-                httpOnly: true,
-                sameSite: "lax",
-                secure: process.env.NODE_ENV === "production",
-                maxAge: 24 * 60 * 60 * 1000
-            })
+            .cookie("access_token", token, cookieOptions)
             .status(200)
             .json({
                 message: "Login successful!",
@@ -127,6 +128,65 @@ export const signin = async (req, res) => {
 
         return res.status(500).json({
             message: error.message || "Internal Server Error"
+        });
+    }
+};
+
+// ===============================
+// GOOGLE AUTHENTICATION
+// ===============================
+export const google = async (req, res) => {
+    try {
+        const { name, email, photo } = req.body;
+
+        if (!name || !email) {
+            return res.status(400).json({
+                message: "Google account name and email are required."
+            });
+        }
+
+        let user = await User.findOne({ email });
+
+        if (!user) {
+            const generatedPassword = Math.random()
+                .toString(36)
+                .slice(-8);
+
+            const hashedPassword = await bcrypt.hash(
+                generatedPassword,
+                10
+            );
+
+            const newUser = new User({
+                name:
+                    name.split(" ").join("").toLowerCase() +
+                    Math.random().toString(36).slice(-4),
+                email,
+                password: hashedPassword,
+                avatar: photo || ""
+            });
+
+            user = await newUser.save();
+        }
+
+        const token = createToken(user._id);
+
+        const { password: removedPassword, ...userDetails } =
+            user.toObject();
+
+        return res
+            .cookie("access_token", token, cookieOptions)
+            .status(200)
+            .json({
+                message: "Google authentication successful!",
+                user: userDetails
+            });
+
+    } catch (error) {
+        console.error("Google authentication error:", error);
+
+        return res.status(500).json({
+            message: "Something went wrong during Google authentication."
         });
     }
 };
